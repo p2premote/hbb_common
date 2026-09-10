@@ -7,7 +7,7 @@ use crate::{
     websocket::{self, check_ws, is_ws_endpoint},
     ResultType, Stream,
 };
-use anyhow::Context;
+use anyhow::{bail, Context};
 use std::{net::SocketAddr, sync::Arc};
 use tokio::net::{ToSocketAddrs, UdpSocket};
 use tokio_socks::{IntoTargetAddr, TargetAddr};
@@ -131,6 +131,7 @@ pub async fn connect_tcp<
     target: T,
     ms_timeout: u64,
 ) -> ResultType<crate::Stream> {
+    ensure_direct_ip_target(&target.to_string())?;
     #[cfg(feature = "webrtc")]
     if is_webrtc_endpoint(&target.to_string()) {
         return Ok(Stream::WebRTC(
@@ -155,6 +156,7 @@ pub async fn connect_tcp_local<
     local: Option<SocketAddr>,
     ms_timeout: u64,
 ) -> ResultType<Stream> {
+    ensure_direct_ip_target(&target.to_string())?;
     if let Some(conf) = Config::get_socks() {
         return Ok(Stream::Tcp(
             FramedStream::connect(target, local, &conf, ms_timeout).await?,
@@ -204,6 +206,7 @@ pub fn ipv4_to_ipv6(addr: String, ipv4: bool) -> String {
 }
 
 async fn test_target(target: &str) -> ResultType<SocketAddr> {
+    ensure_direct_ip_target(target)?;
     if let Ok(Ok(s)) = super::timeout(1000, tokio::net::TcpStream::connect(target)).await {
         if let Ok(addr) = s.peer_addr() {
             return Ok(addr);
@@ -213,6 +216,18 @@ async fn test_target(target: &str) -> ResultType<SocketAddr> {
         .await?
         .next()
         .context(format!("Failed to look up host for {target}"))
+}
+
+fn ensure_direct_ip_target(target: &str) -> ResultType<()> {
+    if std::env::var_os("RUSTDESK_TINY_DIRECT_ONLY").is_none() {
+        return Ok(());
+    }
+    let address = target.parse::<SocketAddr>().ok();
+    if address.is_some_and(|value| !value.ip().is_unspecified() && value.port() != 0) {
+        Ok(())
+    } else {
+        bail!("RustDeskTiny only permits explicit IP:port targets")
+    }
 }
 
 #[inline]
